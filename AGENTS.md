@@ -47,6 +47,6 @@ convention drops the bead-id requirement to `feat/<kebab-slug>`.
 ## Beads conventions
 
 Tasks live on this repo's beads board, under the hpc board's conventions: see
-`~/heston-pc/CLAUDE.md` and `~/docs/ai-ml/beads.md`. No `bd remember`, no `bd prime`
+`~/CLAUDE.md` and `~/docs/ai-ml/beads.md`. No `bd remember`, no `bd prime`
 (no hook, no primer), and no bd-managed block in this file; `bd init` and `bd setup`
 would add one back.
