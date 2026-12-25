@@ -6,8 +6,7 @@ from collections.abc import Sequence
 from datetime import date, timedelta
 from typing import Any
 
-from .pricing import CACHE_READ_MULTIPLIER, _model_id_candidates, load_prices
-
+from .pricing import _model_id_candidates, cache_read_cost_per_token, load_prices
 
 TOKEN_EXPR = """
 COALESCE(input_tokens, 0)
@@ -354,10 +353,8 @@ def cache_savings(
         event_cache_read_tokens = row["cache_read_tokens"] or 0
         cache_read_tokens += event_cache_read_tokens
         cost_usd += row["cost_usd"] or 0.0
-        saved_usd += (
-            event_cache_read_tokens
-            * rates["input_cost_per_token"]
-            * (1.0 - CACHE_READ_MULTIPLIER)
+        saved_usd += event_cache_read_tokens * (
+            rates["input_cost_per_token"] - cache_read_cost_per_token(rates)
         )
     denominator = cost_usd + saved_usd
     return {
@@ -378,7 +375,7 @@ def cache_efficiency_timeline(
 ) -> list[dict[str, Any]]:
     """Per-bucket effective cache-discount %, using the SAME pricing math as
     `cache_savings` (same `load_prices`/`_model_id_candidates`/
-    `CACHE_READ_MULTIPLIER` logic, just accumulated per day/week bucket
+    `cache_read_cost_per_token` logic, just accumulated per day/week bucket
     instead of once over the whole filtered range). Summing every bucket's
     `cache_read_tokens`/`cost_usd`/`saved_usd` reproduces `cache_savings`'
     totals for the same filters exactly (see tests).
@@ -415,10 +412,8 @@ def cache_efficiency_timeline(
         event_cache_read_tokens = row["cache_read_tokens"] or 0
         bucket["cache_read_tokens"] += event_cache_read_tokens
         bucket["cost_usd"] += row["cost_usd"] or 0.0
-        bucket["saved_usd"] += (
-            event_cache_read_tokens
-            * rates["input_cost_per_token"]
-            * (1.0 - CACHE_READ_MULTIPLIER)
+        bucket["saved_usd"] += event_cache_read_tokens * (
+            rates["input_cost_per_token"] - cache_read_cost_per_token(rates)
         )
     order.sort()
     result: list[dict[str, Any]] = []
@@ -492,9 +487,7 @@ def sidechain_share(
         params,
     ).fetchone()
     data = dict(row)
-    data["pct_cost"] = (
-        data["sidechain_cost_usd"] / data["cost_usd"] if data["cost_usd"] else 0.0
-    )
+    data["pct_cost"] = data["sidechain_cost_usd"] / data["cost_usd"] if data["cost_usd"] else 0.0
     return data
 
 
@@ -632,9 +625,7 @@ def session_detail(conn: sqlite3.Connection, session_id: str) -> dict[str, Any] 
     ).fetchone()
     subagent = dict(split)
     subagent["pct_cost"] = (
-        subagent["subagent_cost_usd"] / subagent["cost_usd"]
-        if subagent["cost_usd"]
-        else 0.0
+        subagent["subagent_cost_usd"] / subagent["cost_usd"] if subagent["cost_usd"] else 0.0
     )
     data = dict(session)
     data["model_breakdown"] = model_breakdown
@@ -704,7 +695,8 @@ def machines(conn: sqlite3.Connection) -> list[str]:
     return [
         row["machine_id"]
         for row in conn.execute(
-            "SELECT DISTINCT machine_id FROM events WHERE machine_id IS NOT NULL ORDER BY machine_id"
+            "SELECT DISTINCT machine_id FROM events"
+            " WHERE machine_id IS NOT NULL ORDER BY machine_id"
         )
     ]
 
@@ -924,7 +916,9 @@ def subscription_roi(
     breakdown: list[dict[str, Any]] = []
     for period in periods:
         active_end = period.ended_on or date.today()
-        clip_start = period.started_on if range_start is None else max(period.started_on, range_start)
+        clip_start = (
+            period.started_on if range_start is None else max(period.started_on, range_start)
+        )
         clip_end = min(active_end, range_end)
         cycles = _billing_cycles(period.started_on, clip_start, clip_end)
         cost = period.monthly_usd * cycles

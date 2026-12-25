@@ -1,6 +1,33 @@
 import json
 
-from cus.pricing import load_prices, cost_for
+import pytest
+
+from cus.pricing import cost_for, load_prices
+
+
+def test_cache_read_rate_is_per_model_and_read_from_the_price_file(tmp_path):
+    def read_cost(model, prices):
+        return cost_for(model, 0, 0, 0, 0, 1_000_000, 0, prices)
+
+    defaults = load_prices()
+    assert read_cost("claude-opus-5-6", defaults) == pytest.approx(0.20)
+    assert read_cost("claude-sonnet-5-6", defaults) == pytest.approx(0.10)
+    assert read_cost("claude-opus-4-8", defaults) == pytest.approx(0.50)
+
+    fixture = tmp_path / "prices.json"
+    rates = {"input_cost_per_token": 4e-6, "output_cost_per_token": 2e-5}
+    fixture.write_text(
+        json.dumps(
+            {
+                "claude-with-rate": {**rates, "cache_read_input_token_cost": 2e-7},
+                "claude-without-rate": rates,
+            }
+        ),
+        encoding="utf-8",
+    )
+    prices = load_prices(fixture)
+    assert read_cost("claude-with-rate", prices) == pytest.approx(0.20)
+    assert read_cost("claude-without-rate", prices) == pytest.approx(0.40)
 
 
 def test_cost_for_known_opus_with_both_ephemeral_buckets():
@@ -59,7 +86,7 @@ def test_cost_for_cache_read_heavy_event():
     )
 
     expected = 1 * 0.000003 + 1 * 0.000015 + 10_000 * 0.000003 * 0.10
-    assert cost == expected
+    assert cost == pytest.approx(expected)
 
 
 def test_cost_for_unknown_model_returns_none():
