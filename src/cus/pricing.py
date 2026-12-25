@@ -5,9 +5,9 @@ import re
 import urllib.request
 from pathlib import Path
 
-
 CACHE_WRITE_5M_MULTIPLIER = 1.25
 CACHE_WRITE_1H_MULTIPLIER = 2.00
+# Used only when a price entry carries no cache-read rate.
 CACHE_READ_MULTIPLIER = 0.10
 
 _PER_MILLION = 1_000_000
@@ -17,35 +17,33 @@ _PER_MILLION = 1_000_000
 # still resolves against the canonical model id.
 _DATE_SUFFIX_RE = re.compile(r"-\d{8}$")
 
+
+def _rates(input_usd: float, output_usd: float, cache_read_usd: float) -> dict[str, float]:
+    """Per-token rates from list prices in USD per million tokens."""
+    return {
+        "input_cost_per_token": input_usd / _PER_MILLION,
+        "output_cost_per_token": output_usd / _PER_MILLION,
+        "cache_read_input_token_cost": cache_read_usd / _PER_MILLION,
+    }
+
+
+# https://platform.claude.com/docs/en/about-claude/pricing (read 2026-12-24).
+# Cache reads are not one fraction of the input price for every model.
 DEFAULT_PRICES: dict[str, dict[str, float]] = {
-    "claude-opus-4-8": {
-        "input_cost_per_token": 5 / _PER_MILLION,
-        "output_cost_per_token": 25 / _PER_MILLION,
-    },
-    "claude-opus-4-7": {
-        "input_cost_per_token": 5 / _PER_MILLION,
-        "output_cost_per_token": 25 / _PER_MILLION,
-    },
-    "claude-opus-4-6": {
-        "input_cost_per_token": 5 / _PER_MILLION,
-        "output_cost_per_token": 25 / _PER_MILLION,
-    },
-    "claude-sonnet-5": {
-        "input_cost_per_token": 3 / _PER_MILLION,
-        "output_cost_per_token": 15 / _PER_MILLION,
-    },
-    "claude-sonnet-4-6": {
-        "input_cost_per_token": 3 / _PER_MILLION,
-        "output_cost_per_token": 15 / _PER_MILLION,
-    },
-    "claude-haiku-4-5": {
-        "input_cost_per_token": 1 / _PER_MILLION,
-        "output_cost_per_token": 5 / _PER_MILLION,
-    },
-    "claude-fable-5": {
-        "input_cost_per_token": 10 / _PER_MILLION,
-        "output_cost_per_token": 50 / _PER_MILLION,
-    },
+    "claude-fable-5-2": _rates(8, 40, 0.20),
+    "claude-fable-5-1": _rates(10, 50, 0.25),
+    "claude-fable-5": _rates(10, 50, 1.00),
+    "claude-opus-5-6": _rates(4, 20, 0.20),
+    "claude-opus-5-5": _rates(4, 20, 0.20),
+    "claude-opus-5": _rates(5, 25, 0.50),
+    "claude-opus-4-8": _rates(5, 25, 0.50),
+    "claude-opus-4-7": _rates(5, 25, 0.50),
+    "claude-opus-4-6": _rates(5, 25, 0.50),
+    "claude-sonnet-5-6": _rates(2, 10, 0.10),
+    "claude-sonnet-5-5": _rates(2, 10, 0.10),
+    "claude-sonnet-5": _rates(2, 10, 0.20),
+    "claude-sonnet-4-6": _rates(3, 15, 0.30),
+    "claude-haiku-4-5": _rates(1, 5, 0.10),
 }
 
 
@@ -96,11 +94,21 @@ def load_prices(path: str | Path | None = None) -> dict[str, dict[str, float]]:
         output_rate = raw_rates.get("output_cost_per_token")
         if not isinstance(input_rate, int | float) or not isinstance(output_rate, int | float):
             continue
-        prices[_normalize_model_id(model)] = {
+        rates = {
             "input_cost_per_token": float(input_rate),
             "output_cost_per_token": float(output_rate),
         }
+        cache_read_rate = raw_rates.get("cache_read_input_token_cost")
+        if isinstance(cache_read_rate, int | float):
+            rates["cache_read_input_token_cost"] = float(cache_read_rate)
+        prices[_normalize_model_id(model)] = rates
     return prices
+
+
+def cache_read_cost_per_token(rates: dict[str, float]) -> float:
+    return rates.get(
+        "cache_read_input_token_cost", rates["input_cost_per_token"] * CACHE_READ_MULTIPLIER
+    )
 
 
 def cost_for(
@@ -139,7 +147,7 @@ def cost_for(
         * input_rate
         * CACHE_WRITE_5M_MULTIPLIER
         + ephemeral_1h_tokens * input_rate * CACHE_WRITE_1H_MULTIPLIER
-        + cache_read_tokens * input_rate * CACHE_READ_MULTIPLIER
+        + cache_read_tokens * cache_read_cost_per_token(rates)
     )
 
 
